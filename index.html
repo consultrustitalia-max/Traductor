@@ -55,6 +55,7 @@ details summary{cursor:pointer;font-weight:600}
 .assume{margin:8px 0 0;padding-left:18px;color:var(--muted);font-size:.88rem}
 .assume li{margin:3px 0}
 a{color:var(--left)}
+.diag{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--muted);max-height:40vh}
 </style>
 </head>
 <body>
@@ -110,6 +111,12 @@ a{color:var(--left)}
     </div>
   </section>
 
+  <details class="card" id="diagBox">
+    <summary>Registro del collegamento</summary>
+    <p class="sub">Se l'ascolto si ferma, qui si vede il motivo. Mandane una foto se qualcosa non va.</p>
+    <div class="log diag" id="diag"></div>
+  </details>
+
   <details class="card">
     <summary>Come funziona e ipotesi</summary>
     <ul class="assume">
@@ -133,6 +140,11 @@ a{color:var(--left)}
     get(k){try{return localStorage.getItem(k)}catch(e){return null}},
     set(k,v){try{localStorage.setItem(k,v)}catch(e){}}
   };
+  function diag(msg){
+    const d=$('diag'); const e=document.createElement('div');
+    e.textContent=new Date().toLocaleTimeString()+'  '+msg; d.prepend(e);
+    while(d.childNodes.length>80) d.lastChild.remove();
+  }
   const setStatus = (msg, kind) => { const s=$('status'); s.textContent=msg; s.className='notice'+(kind?' '+kind:''); };
 
   /* ---------- Audio in uscita: ogni corsia su un solo canale ---------- */
@@ -194,12 +206,18 @@ a{color:var(--left)}
     }
   }
   registerProcessor('cap',Cap);`;
-  let micStream = null, micNode = null, micSrc = null;
+  let micStream = null, micNode = null, micSrc = null, workletLoaded = false;
   async function startMic(){
     const ac = audio();
     micStream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-    const url = URL.createObjectURL(new Blob([WORKLET],{type:'application/javascript'}));
-    await ac.audioWorklet.addModule(url);
+    if(!workletLoaded){
+      const url = URL.createObjectURL(new Blob([WORKLET],{type:'application/javascript'}));
+      await ac.audioWorklet.addModule(url); workletLoaded = true;
+    }
+    micStream.getAudioTracks().forEach(t => t.onended = () => {
+      diag('microfono interrotto dal telefono, lo riapro');
+      if(running){ stopMic(); startMic().catch(e=>setStatus('Microfono non disponibile: '+(e.message||e.name),'bad')); }
+    });
     micSrc = ac.createMediaStreamSource(micStream);
     micNode = new AudioWorkletNode(ac,'cap');
     micNode.port.onmessage = ev => {
@@ -225,12 +243,13 @@ a{color:var(--left)}
   let running = false;
   const sessions = {};
   function makeSession(lane, target){
-    const S = { ws:null, ready:false, heard:'', said:'', retries:0, closedByUs:false };
+    const S = { ws:null, ready:false, heard:'', said:'', retries:0, closedByUs:false, openedAt:0 };
+    const name = lane==='A' ? 'IT→'+target : '→IT';
     const st = t => $('st'+lane).textContent = t;
     S.open = () => {
       st('collegamento…');
       const ws = new WebSocket(WS_URL + encodeURIComponent($('key').value.trim()));
-      S.ws = ws; S.ready = false;
+      S.ws = ws; S.ready = false; S.openedAt = Date.now();
       ws.onopen = () => ws.send(JSON.stringify({ setup:{
         model: MODEL,
         // le trascrizioni stanno direttamente sotto setup, la traduzione dentro generationConfig
@@ -244,7 +263,8 @@ a{color:var(--left)}
       ws.onmessage = async ev => {
         const txt = typeof ev.data==='string' ? ev.data : await ev.data.text();
         let m; try{ m = JSON.parse(txt); }catch(e){ return; }
-        if(m.setupComplete){ S.ready = true; S.retries = 0; st('in ascolto'); checkAllReady(); return; }
+        if(m.setupComplete){ S.ready = true; S.retries = 0; st('in ascolto'); diag(name+': collegato'); checkAllReady(); return; }
+        if(m.goAway){ diag(name+': Gemini chiude la sessione tra '+(m.goAway.timeLeft||'poco')+', riapro'); S.reopen(); return; }
         const sc = m.serverContent; if(!sc) return;
         if(sc.interrupted) flushLane(lane);
         if(sc.inputTranscription && sc.inputTranscription.text){ S.heard += sc.inputTranscription.text; $('heard'+lane).textContent = 'Sentito: '+S.heard.slice(-160); }
@@ -257,18 +277,26 @@ a{color:var(--left)}
         }
       };
       ws.onclose = ev => {
+        if(S.ws !== ws) return; // vecchia sessione già sostituita
         S.ready = false;
-        if(!running || S.closedByUs){ st('fermo'); return; }
         const reason = ev.reason || ('codice '+ev.code);
+        const secs = Math.round((Date.now()-S.openedAt)/1000);
+        diag(name+': chiuso dopo '+secs+' s ('+reason+')');
+        if(!running || S.closedByUs){ st('fermo'); return; }
         if(ev.code===1007 || ev.code===1008 || /api key|permission|not found|invalid/i.test(reason)){
           st('errore'); setStatus('Gemini ha rifiutato il collegamento: '+reason+'. Controlla la chiave API e che il modello sia disponibile per il tuo account.','bad'); stop(); return;
         }
-        // limite di durata della sessione o rete instabile: riapriamo
-        if(S.retries++ < 5){ st('riconnessione…'); setTimeout(()=>running && S.open(), 600*S.retries); }
-        else { setStatus('Collegamento perso più volte ('+reason+'). Controlla la rete e riprova.','bad'); stop(); }
+        // fine sessione, quota o rete instabile: riapriamo sempre, con attese crescenti fino a 10 s
+        if(secs > 20) S.retries = 0;
+        S.retries++;
+        const wait = Math.min(10000, 300*S.retries*S.retries);
+        if(/quota|exhaust|rate|limit/i.test(reason)) setStatus('Gemini segnala un limite di uso ('+reason+'). Riprovo da solo.','warn');
+        st('riconnessione…'); setTimeout(()=>{ if(running && S.ws===ws) S.open(); }, wait);
       };
       ws.onerror = () => {};
     };
+    // nuova sessione subito, poi chiusura della vecchia: nessun buco nell'ascolto
+    S.reopen = () => { const old = S.ws; S.open(); try{ old.close(); }catch(e){} };
     S.sendAudio = b64 => { if(S.ready && S.ws.readyState===1) S.ws.send(JSON.stringify({realtimeInput:{audio:{data:b64,mimeType:'audio/pcm;rate=16000'}}})); };
     S.close = () => { S.closedByUs = true; try{S.ws && S.ws.close()}catch(e){} st('fermo'); };
     return S;
@@ -280,6 +308,7 @@ a{color:var(--left)}
     const key = $('key').value.trim();
     if(!key){ setStatus('Manca la chiave API Gemini: incollala nelle impostazioni qui sotto.','warn'); $('key').focus(); return; }
     if(!navigator.mediaDevices || !window.isSecureContext){ setStatus('Il microfono funziona solo da un indirizzo https. Apri l\'app dal suo link https.','bad'); return; }
+    diag('avvio');
     running = true; $('go').textContent='Ferma'; $('go').classList.add('on');
     setStatus('Collegamento a Gemini…');
     audio();
@@ -319,6 +348,13 @@ a{color:var(--left)}
     routeEars();
   }
 
+  document.addEventListener('visibilitychange', async () => {
+    if(!running) return;
+    if(document.hidden){ diag('schermo spento o app in secondo piano: il telefono può fermare il microfono'); return; }
+    diag('app di nuovo in primo piano');
+    if(ctx && ctx.state!=='running') ctx.resume();
+    try{ wakeLock = await navigator.wakeLock.request('screen'); }catch(e){}
+  });
   $('go').onclick = () => running ? stop() : start();
   $('testL').onclick = () => tone(chanFor('A')===0 ? 'A' : 'B');
   $('testR').onclick = () => tone(chanFor('A')===1 ? 'A' : 'B');
