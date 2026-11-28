@@ -233,10 +233,11 @@ a{color:var(--left)}
       S.ws = ws; S.ready = false;
       ws.onopen = () => ws.send(JSON.stringify({ setup:{
         model: MODEL,
+        // le trascrizioni stanno direttamente sotto setup, la traduzione dentro generationConfig
+        inputAudioTranscription:{},
+        outputAudioTranscription:{},
         generationConfig:{
           responseModalities:['AUDIO'],
-          inputAudioTranscription:{},
-          outputAudioTranscription:{},
           translationConfig:{ targetLanguageCode: target, echoTargetLanguage:false }
         }
       }}));
