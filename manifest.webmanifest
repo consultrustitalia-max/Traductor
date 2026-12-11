@@ -1,0 +1,18 @@
+{
+  "name": "Interprete in cuffia",
+  "short_name": "Interprete",
+  "description": "Traduzione simultanea italiano ↔ spagnolo o cinese con Gemini Live Translate, un auricolare per persona.",
+  "id": "/Traductor/",
+  "start_url": "/Traductor/",
+  "scope": "/Traductor/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1418",
+  "theme_color": "#0f1418",
+  "lang": "it",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
