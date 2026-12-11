@@ -222,8 +222,17 @@ a{color:var(--left)}
     micNode = new AudioWorkletNode(ac,'cap');
     micNode.port.onmessage = ev => {
       const b64 = toB64(ev.data.pcm);
-      for(const s of Object.values(sessions)) s.sendAudio(b64);
-      $('mA').style.width = $('mB').style.width = Math.min(100, ev.data.peak*160)+'%';
+      // Anti-eco: mentre un auricolare parla, il microfono può sentire quella voce.
+      // La corsia che tradurrebbe quella voce riceve silenzio, così le due traduzioni
+      // non si rimbalzano la stessa frase all'infinito.
+      for(const [lane, s] of Object.entries(sessions)){
+        const other = lane==='A' ? 'B' : 'A';
+        if(lanePlaying(other)){ s.sendAudio(SILENCE); s.gated = true; }
+        else { s.sendAudio(b64); s.gated = false; }
+      }
+      const lvl = Math.min(100, ev.data.peak*160)+'%';
+      $('mA').style.width = sessions.A && sessions.A.gated ? '0' : lvl;
+      $('mB').style.width = sessions.B && sessions.B.gated ? '0' : lvl;
     };
     micSrc.connect(micNode);
     // il nodo deve essere collegato per girare: uscita muta
@@ -236,6 +245,9 @@ a{color:var(--left)}
     micStream = micNode = micSrc = null;
     $('mA').style.width = $('mB').style.width = '0';
   }
+  const SILENCE = toB64(new Int16Array(1600).buffer);
+  // coda di riproduzione di una corsia ancora in corso (più 0,6 s per la coda dell'eco)
+  function lanePlaying(lane){ const o = laneOut[lane]; return !!(ctx && o && ctx.currentTime < o.next + 0.6); }
   function toB64(ab){ const u=new Uint8Array(ab); let s=''; for(let i=0;i<u.length;i+=0x8000) s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000)); return btoa(s); }
   function fromB64(b64){ const s=atob(b64); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Int16Array(u.buffer, 0, u.length>>1); }
 
@@ -243,13 +255,20 @@ a{color:var(--left)}
   let running = false;
   const sessions = {};
   function makeSession(lane, target){
-    const S = { ws:null, ready:false, heard:'', said:'', retries:0, closedByUs:false, openedAt:0 };
+    const S = { ws:null, ready:false, heard:'', said:'', retries:0, closedByUs:false, openedAt:0, lastOut:0, gated:false, flushT:null };
+    // chiude la frase corrente nella cronologia (anche se Gemini non segnala la fine del turno)
+    const flushPhrase = () => {
+      clearTimeout(S.flushT); S.flushT = null;
+      if(S.said.trim()) addEntry(lane, S.heard.trim(), S.said.trim());
+      S.heard=''; S.said=''; $('now'+lane).textContent=''; $('heard'+lane).textContent='';
+    };
     const name = lane==='A' ? 'IT→'+target : '→IT';
     const st = t => $('st'+lane).textContent = t;
     S.open = () => {
       st('collegamento…');
       const ws = new WebSocket(WS_URL + encodeURIComponent($('key').value.trim()));
       S.ws = ws; S.ready = false; S.openedAt = Date.now();
+      if(S.said.trim() || S.heard.trim()) flushPhrase();
       ws.onopen = () => ws.send(JSON.stringify({ setup:{
         model: MODEL,
         // le trascrizioni stanno direttamente sotto setup, la traduzione dentro generationConfig
@@ -267,14 +286,13 @@ a{color:var(--left)}
         if(m.goAway){ diag(name+': Gemini chiude la sessione tra '+(m.goAway.timeLeft||'poco')+', riapro'); S.reopen(); return; }
         const sc = m.serverContent; if(!sc) return;
         if(sc.interrupted) flushLane(lane);
+        if(ws !== S.ws) return; // sessione già sostituita: ignora gli ultimi messaggi
         if(sc.inputTranscription && sc.inputTranscription.text){ S.heard += sc.inputTranscription.text; $('heard'+lane).textContent = 'Sentito: '+S.heard.slice(-160); }
-        if(sc.outputTranscription && sc.outputTranscription.text){ S.said += sc.outputTranscription.text; $('now'+lane).textContent = S.said; }
+        if(sc.outputTranscription && sc.outputTranscription.text){ S.said += sc.outputTranscription.text; $('now'+lane).textContent = S.said.slice(-300); }
         const parts = sc.modelTurn && sc.modelTurn.parts || [];
-        for(const p of parts){ if(p.inlineData && p.inlineData.data) playPcm24k(lane, fromB64(p.inlineData.data)); }
-        if(sc.turnComplete || sc.generationComplete){
-          if(S.said.trim()) addEntry(lane, S.heard.trim(), S.said.trim());
-          S.heard=''; S.said=''; $('now'+lane).textContent=''; $('heard'+lane).textContent='';
-        }
+        for(const p of parts){ if(p.inlineData && p.inlineData.data){ playPcm24k(lane, fromB64(p.inlineData.data)); S.lastOut = Date.now(); } }
+        if(sc.turnComplete || sc.generationComplete) flushPhrase();
+        else if(S.said){ clearTimeout(S.flushT); S.flushT = setTimeout(flushPhrase, 2500); }
       };
       ws.onclose = ev => {
         if(S.ws !== ws) return; // vecchia sessione già sostituita
@@ -298,7 +316,14 @@ a{color:var(--left)}
     // nuova sessione subito, poi chiusura della vecchia: nessun buco nell'ascolto
     S.reopen = () => { const old = S.ws; S.open(); try{ old.close(); }catch(e){} };
     S.sendAudio = b64 => { if(S.ready && S.ws.readyState===1) S.ws.send(JSON.stringify({realtimeInput:{audio:{data:b64,mimeType:'audio/pcm;rate=16000'}}})); };
-    S.close = () => { S.closedByUs = true; try{S.ws && S.ws.close()}catch(e){} st('fermo'); };
+    // Una sessione lunga accumula contesto e il modello può iniziare a ripetersi:
+    // ogni 4 minuti, in un momento di silenzio, la rinnoviamo senza interrompere l'ascolto.
+    S.refreshT = setInterval(() => {
+      if(!running || !S.ready) return;
+      const quiet = Date.now() - Math.max(S.lastOut, 0) > 3000 && !lanePlaying(lane) && !S.said;
+      if(Date.now() - S.openedAt > 4*60*1000 && quiet){ diag(name+': rinnovo la sessione per mantenerla pulita'); S.reopen(); }
+    }, 5000);
+    S.close = () => { S.closedByUs = true; clearInterval(S.refreshT); clearTimeout(S.flushT); try{S.ws && S.ws.close()}catch(e){} st('fermo'); };
     return S;
   }
   function checkAllReady(){ if(running && sessions.A && sessions.B && sessions.A.ready && sessions.B.ready) setStatus('In ascolto. Parlate pure, anche a turno veloce: ogni traduzione arriva nel suo auricolare.','ok'); }
