@@ -55,6 +55,8 @@ details summary{cursor:pointer;font-weight:600}
 .assume{margin:8px 0 0;padding-left:18px;color:var(--muted);font-size:.88rem}
 .assume li{margin:3px 0}
 a{color:var(--left)}
+.check{display:flex;gap:10px;align-items:flex-start;font-size:.92rem}
+.check input{width:auto;margin-top:4px}
 .diag{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--muted);max-height:40vh}
 </style>
 </head>
@@ -101,6 +103,7 @@ a{color:var(--left)}
         <option value="1">Sinistro: verso l'italiano · Destro: dall'italiano</option>
       </select>
     </div>
+    <label class="check"><input type="checkbox" id="echo" checked> <span>Protezione eco: mentre un auricolare parla, l'altra traduzione non ascolta</span></label>
     <div class="field">
       <label class="lbl" for="key">Chiave API Gemini</label>
       <input type="password" id="key" placeholder="AIza..." autocomplete="off" spellcheck="false">
@@ -153,11 +156,15 @@ a{color:var(--left)}
   function audio(){
     if(!ctx){
       ctx = new (window.AudioContext||window.webkitAudioContext)();
+      ctx.onstatechange = () => {
+        diag('audio del telefono: '+ctx.state);
+        if(running && ctx.state!=='running' && ctx.state!=='closed') ctx.resume().catch(()=>{});
+      };
       merger = ctx.createChannelMerger(2);
       merger.connect(ctx.destination);
       for(const l of ['A','B']){
         const g = ctx.createGain(); g.channelCount=1; g.channelCountMode='explicit'; g.channelInterpretation='speakers';
-        laneOut[l] = {gain:g, next:0, sources:new Set()};
+        laneOut[l] = {gain:g, next:0, sources:new Set(), tailUntil:0};
       }
       routeEars();
     }
@@ -176,11 +183,14 @@ a{color:var(--left)}
     const d = buf.getChannelData(0);
     for(let i=0;i<int16.length;i++) d[i] = int16[i]/32768;
     const src = ac.createBufferSource(); src.buffer = buf; src.connect(o.gain);
+    // Se la coda accumula troppo ritardo, la svuotiamo: meglio perdere un pezzo che restare indietro.
+    if(o.next - ac.currentTime > 8){ diag('corsia '+lane+': troppo ritardo nella voce, salto avanti'); flushLane(lane); }
     const t = Math.max(ac.currentTime+0.05, o.next);
     src.start(t); o.next = t + buf.duration;
-    o.sources.add(src); src.onended = () => o.sources.delete(src);
+    o.sources.add(src);
+    src.onended = () => { o.sources.delete(src); o.tailUntil = Date.now() + 600; };
   }
-  function flushLane(lane){ const o=laneOut[lane]; if(!o) return; o.sources.forEach(s=>{try{s.stop()}catch(e){}}); o.sources.clear(); o.next=0; }
+  function flushLane(lane){ const o=laneOut[lane]; if(!o) return; const list=[...o.sources]; o.sources.clear(); list.forEach(s=>{try{s.onended=null; s.stop()}catch(e){}}); o.next=0; }
   function tone(lane){
     const ac = audio(); const sr = 24000, len = sr*0.5; const pcm = new Int16Array(len);
     for(let i=0;i<len;i++) pcm[i] = Math.sin(2*Math.PI*(lane==='A'?520:780)*i/sr)*9000*Math.min(1,(len-i)/1200,i/240);
@@ -225,10 +235,17 @@ a{color:var(--left)}
       // Anti-eco: mentre un auricolare parla, il microfono può sentire quella voce.
       // La corsia che tradurrebbe quella voce riceve silenzio, così le due traduzioni
       // non si rimbalzano la stessa frase all'infinito.
+      if(ctx && ctx.state!=='running') ctx.resume().catch(()=>{});
+      const echoOn = $('echo').checked;
       for(const [lane, s] of Object.entries(sessions)){
         const other = lane==='A' ? 'B' : 'A';
-        if(lanePlaying(other)){ s.sendAudio(SILENCE); s.gated = true; }
-        else { s.sendAudio(b64); s.gated = false; }
+        let gate = echoOn && lanePlaying(other);
+        if(gate){
+          if(!gateSince[lane]) gateSince[lane] = Date.now();
+          // mai sordi per più di 10 s di fila: se l'altra voce dura tanto, si torna ad ascoltare
+          if(Date.now() - gateSince[lane] > MAX_GATE_MS){ gate = false; if(!s.gateWarned){ diag('corsia '+lane+': protezione eco sospesa, l\'altra voce dura troppo'); s.gateWarned = true; } }
+        } else { gateSince[lane] = 0; s.gateWarned = false; }
+        s.sendAudio(gate ? SILENCE : b64); s.gated = gate;
       }
       const lvl = Math.min(100, ev.data.peak*160)+'%';
       $('mA').style.width = sessions.A && sessions.A.gated ? '0' : lvl;
@@ -246,8 +263,14 @@ a{color:var(--left)}
     $('mA').style.width = $('mB').style.width = '0';
   }
   const SILENCE = toB64(new Int16Array(1600).buffer);
-  // coda di riproduzione di una corsia ancora in corso (più 0,6 s per la coda dell'eco)
-  function lanePlaying(lane){ const o = laneOut[lane]; return !!(ctx && o && ctx.currentTime < o.next + 0.6); }
+  // Una corsia "sta parlando" se ha suoni davvero in riproduzione, più 0,6 s di coda dell'eco.
+  // Non si basa sull'orologio audio, che si ferma se il telefono sospende l'audio.
+  function lanePlaying(lane){
+    const o = laneOut[lane]; if(!ctx || !o || ctx.state!=='running') return false;
+    return o.sources.size > 0 || Date.now() < o.tailUntil;
+  }
+  const gateSince = {A:0, B:0};
+  const MAX_GATE_MS = 10000;
   function toB64(ab){ const u=new Uint8Array(ab); let s=''; for(let i=0;i<u.length;i+=0x8000) s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000)); return btoa(s); }
   function fromB64(b64){ const s=atob(b64); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Int16Array(u.buffer, 0, u.length>>1); }
 
@@ -386,6 +409,8 @@ a{color:var(--left)}
   ['lang','swap'].forEach(id => { const v = store.get('it_'+id); if(v) $(id).value = v; });
   $('key').value = store.get('it_key') || '';
   ['lang','swap'].forEach(id => $(id).onchange = () => { store.set('it_'+id, $(id).value); refreshLabels(); if(id==='lang' && running){ stop(); setStatus('Lingua cambiata. Premi Avvia.'); } });
+  { const v = store.get('it_echo'); if(v!==null) $('echo').checked = v==='1'; }
+  $('echo').onchange = () => { store.set('it_echo', $('echo').checked ? '1' : '0'); diag('protezione eco '+($('echo').checked?'attiva':'spenta')); };
   $('key').oninput = () => store.set('it_key', $('key').value.trim());
   if($('key').value) setStatus('Pronto. Collega gli auricolari e premi Avvia.');
   refreshLabels();
