@@ -58,6 +58,8 @@ details summary{cursor:pointer;font-weight:600}
 .assume{margin:8px 0 0;padding-left:18px;color:var(--muted);font-size:.88rem}
 .assume li{margin:3px 0}
 a{color:var(--left)}
+.qr{background:#fff;border-radius:10px;padding:10px;justify-self:center;line-height:0}
+.qr img,.qr svg{width:220px;height:220px;max-width:100%}
 /* a testa: testo grande, da leggere anche senza cuffie */
 body.mine .now{font-size:1.45rem;line-height:1.35}
 body.mine .entry{font-size:1.2rem}
@@ -136,6 +138,15 @@ body.mine .log{max-height:55vh}
     <div class="two">
       <button id="testL" type="button">Prova sinistro</button>
       <button id="testR" type="button">Prova destro</button>
+    </div>
+    <button id="shareKey" type="button">Condividi la chiave con un altro telefono</button>
+    <div id="sharePanel" class="grid" hidden>
+      <p class="sub">Fai inquadrare questo codice all'altro telefono, oppure mandagli il link. All'apertura la chiave viene salvata su quel telefono. Chi ha il link usa la tua chiave e il tuo credito: mandalo solo a persone fidate.</p>
+      <div id="qr" class="qr" aria-label="Codice QR con il link"></div>
+      <div class="two">
+        <button id="sendLink" type="button">Invia link</button>
+        <button id="copyLink" type="button">Copia link</button>
+      </div>
     </div>
   </section>
 
@@ -461,13 +472,36 @@ body.mine .log{max-height:55vh}
   ['lang','swap','mode','mine'].forEach(id => { const v = store.get('it_'+id); if(v && [...$(id).options].some(o=>o.value===v)) $(id).value = v; });
   $('key').value = store.get('it_key') || '';
   ['lang','swap','mode','mine'].forEach(id => $(id).onchange = () => { store.set('it_'+id, $(id).value); refreshLabels(); if(id!=='swap' && running){ stop(); setStatus('Impostazione cambiata. Premi Avvia.'); } });
+  /* ---------- Chiave passata da un altro telefono: #k=... (non arriva mai al server) ---------- */
+  { const m = location.hash.match(/[#&]k=([^&]+)/);
+    if(m){ const k = decodeURIComponent(m[1]).trim();
+      if(/^[\w-]{20,}$/.test(k)){ store.set('it_key', k); $('key').value = k; setStatus('Chiave ricevuta e salvata. Scegli la modalità e premi Avvia.','ok'); diag('chiave ricevuta da un altro telefono e salvata'); }
+      history.replaceState(null, '', location.pathname); } }
+  const shareUrl = () => location.origin + location.pathname + '#k=' + encodeURIComponent($('key').value.trim());
+  $('shareKey').onclick = () => {
+    const p = $('sharePanel');
+    if(!$('key').value.trim()){ setStatus('Prima inserisci la tua chiave Gemini.','warn'); return; }
+    p.hidden = !p.hidden; if(p.hidden) return;
+    const box = $('qr'); box.textContent = '';
+    if(window.qrcode){ const q = qrcode(0,'M'); q.addData(shareUrl()); q.make(); box.innerHTML = q.createSvgTag({cellSize:4, margin:2, scalable:true}); }
+    else box.textContent = 'Codice QR non disponibile: usa "Invia link".';
+  };
+  $('sendLink').onclick = async () => {
+    if(navigator.share){ try{ await navigator.share({title:'Interprete in cuffia', text:'Apri questo link per usare l\'interprete:', url:shareUrl()}); return; }catch(e){ if(e.name==='AbortError') return; } }
+    $('copyLink').click();
+  };
+  $('copyLink').onclick = async () => {
+    try{ await navigator.clipboard.writeText(shareUrl()); setStatus('Link copiato. Incollalo in un messaggio all\'altra persona.','ok'); }
+    catch(e){ prompt('Copia questo link', shareUrl()); }
+  };
   { const v = store.get('it_echo'); if(v!==null) $('echo').checked = v==='1'; }
   $('echo').onchange = () => { store.set('it_echo', $('echo').checked ? '1' : '0'); diag('protezione eco '+($('echo').checked?'attiva':'spenta')); };
   $('key').oninput = () => store.set('it_key', $('key').value.trim());
-  if($('key').value) setStatus('Pronto. Collega gli auricolari e premi Avvia.');
+  if($('key').value && !/ok/.test($('status').className)) setStatus('Pronto. Collega gli auricolari e premi Avvia.');
   refreshLabels();
 })();
 </script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script>
 if('serviceWorker' in navigator){ window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{})); }
 </script>

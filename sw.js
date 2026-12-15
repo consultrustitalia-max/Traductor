@@ -1,6 +1,6 @@
 // Service worker: rende l'app installabile e la apre anche con rete debole.
 // Prima prova la rete (così gli aggiornamenti arrivano subito), poi la copia salvata.
-const CACHE = 'interprete-v2';
+const CACHE = 'interprete-v3';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
