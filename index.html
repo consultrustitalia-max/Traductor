@@ -67,7 +67,8 @@ a{color:var(--left)}
 <div class="wrap">
   <header>
     <h1>Interprete in cuffia</h1>
-    <p class="sub">Italiano ↔ <span id="otherName">spagnolo</span> con Gemini Live Translate. Parlate liberamente: ognuno sente l'altro tradotto nel proprio auricolare.</p>
+    <p class="sub" id="subShared">Italiano ↔ <span id="otherName">spagnolo</span> con Gemini Live Translate. Parlate liberamente: ognuno sente l'altro tradotto nel proprio auricolare.</p>
+    <p class="sub" id="subMine" hidden>Un telefono a testa: tutto quello che dicono gli altri ti arriva in <span id="mineName">italiano</span>, in entrambi gli auricolari. Funziona con tre o più persone e lingue diverse.</p>
   </header>
 
   <button class="go" id="go" type="button">Avvia traduzione</button>
@@ -93,20 +94,37 @@ a{color:var(--left)}
 
   <section class="card grid" aria-label="Impostazioni">
     <div class="field">
+      <label class="lbl" for="mode">Modalità</label>
+      <select id="mode">
+        <option value="shared">Un telefono per due persone (italiano ↔ un'altra lingua)</option>
+        <option value="mine">Un telefono a testa (ognuno sente la propria lingua, anche in tre)</option>
+      </select>
+    </div>
+    <div class="field" id="mineField" hidden>
+      <label class="lbl" for="mine">La mia lingua</label>
+      <select id="mine">
+        <option value="it">Italiano</option>
+        <option value="en">Inglese</option>
+        <option value="zh-Hans">Cinese (mandarino, caratteri semplificati)</option>
+        <option value="es">Spagnolo</option>
+      </select>
+    </div>
+    <div class="field" id="langField">
       <label class="lbl" for="lang">Seconda lingua</label>
       <select id="lang">
         <option value="es">Spagnolo</option>
         <option value="zh-Hans">Cinese (mandarino, caratteri semplificati)</option>
+        <option value="en">Inglese</option>
       </select>
     </div>
-    <div class="field">
+    <div class="field" id="swapField">
       <label class="lbl" for="swap">Auricolari</label>
       <select id="swap">
         <option value="0">Sinistro: dall'italiano · Destro: verso l'italiano</option>
         <option value="1">Sinistro: verso l'italiano · Destro: dall'italiano</option>
       </select>
     </div>
-    <label class="check"><input type="checkbox" id="echo" checked> <span>Protezione eco: mentre un auricolare parla, l'altra traduzione non ascolta</span></label>
+    <label class="check" id="echoField"><input type="checkbox" id="echo" checked> <span>Protezione eco: mentre un auricolare parla, l'altra traduzione non ascolta</span></label>
     <div class="field">
       <label class="lbl" for="key">Chiave API Gemini</label>
       <input type="password" id="key" placeholder="AIza..." autocomplete="off" spellcheck="false">
@@ -141,7 +159,8 @@ a{color:var(--left)}
   const $ = id => document.getElementById(id);
   const MODEL = 'models/gemini-3.5-live-translate-preview';
   const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=';
-  const LANGS = { 'es':{name:'Spagnolo'}, 'zh-Hans':{name:'Cinese'} };
+  const LANGS = { 'es':{name:'Spagnolo'}, 'zh-Hans':{name:'Cinese'}, 'en':{name:'Inglese'}, 'it':{name:'Italiano'} };
+  const isMine = () => $('mode').value==='mine';
   const store = {
     get(k){try{return localStorage.getItem(k)}catch(e){return null}},
     set(k,v){try{localStorage.setItem(k,v)}catch(e){}}
@@ -178,7 +197,12 @@ a{color:var(--left)}
   const chanFor = lane => { const swap = $('swap').value==='1'; return (lane==='A') !== swap ? 0 : 1; };
   function routeEars(){
     if(!ctx) return;
-    for(const l of ['A','B']){ const g=laneOut[l].gain; g.disconnect(); g.connect(merger,0,chanFor(l)); }
+    for(const l of ['A','B']){
+      const g=laneOut[l].gain; g.disconnect();
+      // a testa: la propria lingua in entrambi gli auricolari
+      if(isMine() && l==='A'){ g.connect(merger,0,0); g.connect(merger,0,1); }
+      else g.connect(merger,0,chanFor(l));
+    }
   }
   function playPcm24k(lane, int16){
     const ac = audio(); const o = laneOut[lane];
@@ -352,7 +376,10 @@ a{color:var(--left)}
     S.close = () => { S.closedByUs = true; clearInterval(S.refreshT); clearTimeout(S.flushT); try{S.ws && S.ws.close()}catch(e){} st('fermo'); };
     return S;
   }
-  function checkAllReady(){ if(running && sessions.A && sessions.B && sessions.A.ready && sessions.B.ready) setStatus('In ascolto. Parlate pure, anche a turno veloce: ogni traduzione arriva nel suo auricolare.','ok'); }
+  function checkAllReady(){
+    if(running && isMine() && sessions.A && sessions.A.ready){ setStatus('In ascolto. Quello che dicono gli altri ti arriva in '+LANGS[$('mine').value].name.toLowerCase()+'.','ok'); return; }
+    if(running && sessions.A && sessions.B && sessions.A.ready && sessions.B.ready) setStatus('In ascolto. Parlate pure, anche a turno veloce: ogni traduzione arriva nel suo auricolare.','ok');
+  }
 
   let wakeLock = null;
   async function start(){
@@ -363,9 +390,14 @@ a{color:var(--left)}
     running = true; $('go').textContent='Ferma'; $('go').classList.add('on');
     setStatus('Collegamento a Gemini…');
     audio();
-    sessions.A = makeSession('A', $('lang').value);
-    sessions.B = makeSession('B', 'it');
-    sessions.A.open(); sessions.B.open();
+    if(isMine()){
+      sessions.A = makeSession('A', $('mine').value);
+      sessions.A.open();
+    } else {
+      sessions.A = makeSession('A', $('lang').value);
+      sessions.B = makeSession('B', 'it');
+      sessions.A.open(); sessions.B.open();
+    }
     try{ await startMic(); }
     catch(e){ setStatus('Microfono non disponibile: '+(e.message||e.name)+'. Consenti l\'accesso al microfono.','bad'); stop(); return; }
     try{ wakeLock = await navigator.wakeLock.request('screen'); }catch(e){}
@@ -387,6 +419,17 @@ a{color:var(--left)}
   }
 
   function refreshLabels(){
+    const mine = isMine(), me = LANGS[$('mine').value];
+    $('subShared').hidden = mine; $('subMine').hidden = !mine; $('mineName').textContent = me.name.toLowerCase();
+    $('mineField').hidden = !mine; $('langField').hidden = mine; $('swapField').hidden = mine; $('echoField').hidden = mine;
+    $('laneB').hidden = mine;
+    if(mine){
+      $('hA').textContent = 'Tutte le lingue → '+me.name;
+      $('earA').textContent = 'Entrambi gli auricolari';
+      $('laneA').classList.add('l'); $('laneA').classList.remove('r');
+      routeEars(); return;
+    }
+    $('hA').innerHTML = 'Italiano → <span class="oname"></span>';
     const o = LANGS[$('lang').value];
     $('otherName').textContent = o.name.toLowerCase();
     document.querySelectorAll('.oname').forEach(e=>e.textContent=o.name);
@@ -407,11 +450,13 @@ a{color:var(--left)}
     try{ wakeLock = await navigator.wakeLock.request('screen'); }catch(e){}
   });
   $('go').onclick = () => running ? stop() : start();
-  $('testL').onclick = () => tone(chanFor('A')===0 ? 'A' : 'B');
-  $('testR').onclick = () => tone(chanFor('A')===1 ? 'A' : 'B');
-  ['lang','swap'].forEach(id => { const v = store.get('it_'+id); if(v) $(id).value = v; });
+  // prova: suona sul lato richiesto, a prescindere dalla modalità
+  function testSide(ch){ const was = $('mode').value; if(isMine()){ $('mode').value='shared'; routeEars(); } tone(chanFor('A')===ch ? 'A' : 'B'); if(was!==$('mode').value){ setTimeout(()=>{ $('mode').value=was; routeEars(); }, 700); } }
+  $('testL').onclick = () => testSide(0);
+  $('testR').onclick = () => testSide(1);
+  ['lang','swap','mode','mine'].forEach(id => { const v = store.get('it_'+id); if(v && [...$(id).options].some(o=>o.value===v)) $(id).value = v; });
   $('key').value = store.get('it_key') || '';
-  ['lang','swap'].forEach(id => $(id).onchange = () => { store.set('it_'+id, $(id).value); refreshLabels(); if(id==='lang' && running){ stop(); setStatus('Lingua cambiata. Premi Avvia.'); } });
+  ['lang','swap','mode','mine'].forEach(id => $(id).onchange = () => { store.set('it_'+id, $(id).value); refreshLabels(); if(id!=='swap' && running){ stop(); setStatus('Impostazione cambiata. Premi Avvia.'); } });
   { const v = store.get('it_echo'); if(v!==null) $('echo').checked = v==='1'; }
   $('echo').onchange = () => { store.set('it_echo', $('echo').checked ? '1' : '0'); diag('protezione eco '+($('echo').checked?'attiva':'spenta')); };
   $('key').oninput = () => store.set('it_key', $('key').value.trim());
