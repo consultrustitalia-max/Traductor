@@ -58,6 +58,10 @@ details summary{cursor:pointer;font-weight:600}
 .assume{margin:8px 0 0;padding-left:18px;color:var(--muted);font-size:.88rem}
 .assume li{margin:3px 0}
 a{color:var(--left)}
+/* a testa: testo grande, da leggere anche senza cuffie */
+body.mine .now{font-size:1.45rem;line-height:1.35}
+body.mine .entry{font-size:1.2rem}
+body.mine .log{max-height:55vh}
 .check{display:flex;gap:10px;align-items:flex-start;font-size:.92rem}
 .check input{width:auto;margin-top:4px}
 .diag{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--muted);max-height:40vh}
@@ -422,7 +426,7 @@ a{color:var(--left)}
     const mine = isMine(), me = LANGS[$('mine').value];
     $('subShared').hidden = mine; $('subMine').hidden = !mine; $('mineName').textContent = me.name.toLowerCase();
     $('mineField').hidden = !mine; $('langField').hidden = mine; $('swapField').hidden = mine; $('echoField').hidden = mine;
-    $('laneB').hidden = mine;
+    $('laneB').hidden = mine; document.body.classList.toggle('mine', mine);
     if(mine){
       $('hA').textContent = 'Tutte le lingue → '+me.name;
       $('earA').textContent = 'Entrambi gli auricolari';
